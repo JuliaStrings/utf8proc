@@ -87,8 +87,39 @@ static void issue288(void) /* #288 */
     printf("PASSED: utf8proc_normalize_utf32 preserves uninterpretable codepoints\n");
 }
 
+static void nfc_prefix(void)
+{
+    /* All four prefix alignments and independent ownership. */
+    utf8proc_uint8_t padded[] = "xxxpe\xcc\x81";
+    utf8proc_uint8_t expected[] = "xxxp\xc3\xa9";
+    utf8proc_uint8_t unchanged[] = "X\xc3\xa9\0\xff";
+    utf8proc_uint8_t *copy;
+    utf8proc_uint8_t hangul[] = "x\xe1\x84\x80\xe1\x85\xa1\xe1\x86\xa8"; /* L V T */
+    utf8proc_uint8_t syllable[] = "x\xea\xb0\x81"; /* U+AC01 */
+    utf8proc_uint8_t kirat[] = "x\xf0\x96\xb5\xa3\xf0\x96\xb5\xa8"; /* U+16D63 U+16D68 */
+    utf8proc_uint8_t au[] = "x\xf0\x96\xb5\xaa"; /* U+16D6A */
+    utf8proc_uint8_t invalid[] = "prefix\xe2\x82";
+    /* U+0334 need not block A + acute. U+0315 must reorder before exit. */
+    utf8proc_uint8_t across[] = "xA\xcc\xb4\xcc\x81";
+    utf8proc_uint8_t joined[] = "x\xc3\x81\xcc\xb4";
+    utf8proc_uint8_t marks[] = "xA\xcc\x95\xcc\xb4";
+    utf8proc_uint8_t ordered[] = "xA\xcc\xb4\xcc\x95";
+    int i;
+    check_compare("NFC", across, joined, utf8proc_NFC(across), 1);
+    check_compare("NFC", marks, ordered, utf8proc_NFC(marks), 1);
+    for (i = 0; i < 4; i++)
+        check_compare("NFC", padded+i, expected+i, utf8proc_NFC(padded+i), 1);
+    check_compare("NFC", hangul, syllable, utf8proc_NFC(hangul), 1);
+    check_compare("NFC", kirat, au, utf8proc_NFC(kirat), 1);
+    check(!utf8proc_NFC(invalid), "NFC accepted truncated UTF-8");
+    copy = utf8proc_NFC(unchanged);
+    check(copy && copy != unchanged, "NFC must return an owned copy");
+    check_compare("NFC", unchanged, unchanged, copy, 1);
+}
+
 int main(void)
 {
+    nfc_prefix();
     issue128();
     issue102();
     issue317();
