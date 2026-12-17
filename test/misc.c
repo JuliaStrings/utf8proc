@@ -20,6 +20,7 @@ static void issue3(void) /* #3 */
     utf8proc_uint8_t ignorable[] = {0xe1, 0xbe, 0xb3, 0xef, 0xb8, 0x8f, 0xcc, 0x81, 0x00}; /* "\u1fb3\ufe0f\u0301" */
     utf8proc_uint8_t ignorable_casefold[] = {0xce, 0xb1, 0xce, 0xaf, 0x00}; /* "\u03b1\u03af" */
     utf8proc_uint8_t *output;
+    utf8proc_int32_t c;
     size_t i;
 
     for (i = 0; i < sizeof(input) / sizeof(input[0]); i++) {
@@ -28,6 +29,19 @@ static void issue3(void) /* #3 */
         check_compare("NFD+casefold", input[i], nfd_casefold, output, 1);
     }
     check_compare("NFKC_Casefold", ignorable, ignorable_casefold, utf8proc_NFKC_Casefold(ignorable), 1);
+
+    /* utf8proc_decompose_custom only looks for an U+0345 to unfold in U+0345
+       itself and in U+1F80..U+1FFC, so nothing outside those may decompose
+       to one */
+    for (c = 0; c < 0x110000; c++) {
+        utf8proc_int32_t decomposed[8], boundclass = UTF8PROC_BOUNDCLASS_START;
+        utf8proc_ssize_t n = utf8proc_decompose_char(
+            c, decomposed, (utf8proc_ssize_t)(sizeof(decomposed) / sizeof(decomposed[0])),
+            UTF8PROC_STABLE | UTF8PROC_DECOMPOSE, &boundclass);
+        if (n > 1 && decomposed[n-1] == 0x0345)
+            check(c >= 0x1F80 && c <= 0x1FFC,
+                  "U+%04X decomposes to U+0345 outside U+1F80..U+1FFC", c);
+    }
 }
 
 static void issue128(void) /* #128 */
