@@ -43,6 +43,17 @@
 
 #include "utf8proc.h"
 
+#if defined(__GNUC__) || defined(__clang__)
+#  define UTF8PROC_NOINLINE __attribute__((noinline))
+#  define UTF8PROC_FORCE_INLINE __attribute__((always_inline)) inline
+#elif defined(_MSC_VER)
+#  define UTF8PROC_NOINLINE __declspec(noinline)
+#  define UTF8PROC_FORCE_INLINE __forceinline
+#else
+#  define UTF8PROC_NOINLINE
+#  define UTF8PROC_FORCE_INLINE
+#endif
+
 #ifndef SSIZE_MAX
 #define SSIZE_MAX ((size_t)SIZE_MAX/2)
 #endif
@@ -501,9 +512,11 @@ UTF8PROC_DLLEXPORT utf8proc_ssize_t utf8proc_decompose_char(utf8proc_int32_t uc,
     }
   }
   if (options & UTF8PROC_STRIPMARK) {
-    if (category == UTF8PROC_CATEGORY_MN ||
+    if ((category == UTF8PROC_CATEGORY_MN ||
       category == UTF8PROC_CATEGORY_MC ||
-      category == UTF8PROC_CATEGORY_ME) return 0;
+      category == UTF8PROC_CATEGORY_ME) &&
+      /* U+0345 case-folds to the letter U+03B9, so CASEFOLD keeps it */
+      !((options & UTF8PROC_CASEFOLD) && uc == 0x0345)) return 0;
   }
   if (options & UTF8PROC_CASEFOLD) {
     if (property->casefold_seqindex != UINT16_MAX) {
@@ -530,30 +543,79 @@ UTF8PROC_DLLEXPORT utf8proc_ssize_t utf8proc_decompose_char(utf8proc_int32_t uc,
   return 1;
 }
 
-UTF8PROC_DLLEXPORT utf8proc_ssize_t utf8proc_decompose(
-  const utf8proc_uint8_t *str, utf8proc_ssize_t strlen,
-  utf8proc_int32_t *buffer, utf8proc_ssize_t bufsize, unsigned int options
-) {
-    return utf8proc_decompose_custom(str, strlen, buffer, bufsize, options, NULL, NULL);
+/* U+0345 COMBINING GREEK YPOGEGRAMMENI has combining class 240, but it
+   case-folds to U+03B9, which is a starter.  Folding it before the canonical
+   ordering attaches the marks that follow it to the iota instead of to the
+   base letter, so canonically equivalent strings case-fold differently (#3).
+   utf8proc_decompose_custom therefore turns that iota back into U+0345 and
+   only folds it once the run of marks it belongs to has ended, by which point
+   the ordering pass can move it behind the run's other marks. */
+
+/* whether the U+03B9 that uc just case-folded to came from a U+0345, i.e.
+   whether uc is U+0345 or ends its canonical decomposition in it */
+static utf8proc_bool is_ypogegrammeni(utf8proc_int32_t uc) {
+  const utf8proc_property_t *property;
+  const utf8proc_uint16_t *entry;
+  if (uc == 0x0345) return true;
+  property = unsafe_get_property(uc);
+  /* the canonical decompositions ending in U+0345 are two codepoints long */
+  if (property->decomp_seqindex == UINT16_MAX || property->decomp_type ||
+      (property->decomp_seqindex >> 14) != 1) return false;
+  entry = &utf8proc_sequences[property->decomp_seqindex & 0x3FFF];
+  (void) seqindex_decode_entry(&entry);
+  entry++;
+  return seqindex_decode_entry(&entry) == 0x0345;
 }
 
-UTF8PROC_DLLEXPORT utf8proc_ssize_t utf8proc_decompose_custom(
+/* fold the U+0345 of a run of marks to U+03B9, after moving it behind the
+   run's other marks, which is where canonical ordering puts class 240 */
+static UTF8PROC_NOINLINE void fold_0345_run(utf8proc_int32_t *run, utf8proc_ssize_t len) {
+  utf8proc_ssize_t rpos, wpos = 0;
+  for (rpos = 0; rpos < len; rpos++)
+    if (run[rpos] != 0x0345) run[wpos++] = run[rpos];
+  while (wpos < len) run[wpos++] = 0x03B9;
+}
+
+/* the run ends at the next starter of the canonical decomposition, also one
+   that was dropped (a default ignorable under UTF8PROC_IGNORE) or mapped to a
+   mark (U+FF9E under UTF8PROC_COMPAT).  Fold the run if the decomposition just
+   written ended it, and return the start of the run still open, or -1. */
+static UTF8PROC_NOINLINE utf8proc_ssize_t track_0345(
+  utf8proc_int32_t *buffer, utf8proc_ssize_t wpos, utf8proc_ssize_t written,
+  utf8proc_ssize_t run_0345, utf8proc_int32_t uc
+) {
+  utf8proc_bool unfolded = written && buffer[wpos-1] == 0x03B9 && is_ypogegrammeni(uc);
+  if (unfolded) buffer[wpos-1] = 0x0345;
+  if (run_0345 >= 0) {
+    const utf8proc_property_t *property = unsafe_get_property(uc);
+    utf8proc_ssize_t end = wpos - written;
+    if (property->combining_class ||
+        (property->decomp_seqindex != UINT16_MAX && !property->decomp_type)) {
+      while (end < wpos && unsafe_get_property(buffer[end])->combining_class) end++;
+      if (end == wpos) return run_0345; /* still all marks: the run goes on */
+    }
+    fold_0345_run(buffer + run_0345, end - run_0345);
+    run_0345 = -1;
+  }
+  return unfolded ? wpos - 1 : run_0345;
+}
+
+/* decode str, decomposing each character into buffer, and return the number of
+   codepoints written or a negative error code.  Instantiated for each value of
+   unfold_0345 (see is_ypogegrammeni), so that the loop every other option set
+   runs through stays the one it has always been. */
+static UTF8PROC_FORCE_INLINE utf8proc_ssize_t decompose_loop(
   const utf8proc_uint8_t *str, utf8proc_ssize_t strlen,
   utf8proc_int32_t *buffer, utf8proc_ssize_t bufsize, unsigned int options,
-  utf8proc_custom_func custom_func, void *custom_data
+  utf8proc_custom_func custom_func, void *custom_data, utf8proc_bool unfold_0345
 ) {
-  /* strlen will be ignored, if UTF8PROC_NULLTERM is set in options */
   utf8proc_ssize_t wpos = 0;
-  if ((options & UTF8PROC_COMPOSE) && (options & UTF8PROC_DECOMPOSE))
-    return UTF8PROC_ERROR_INVALIDOPTS;
-  if ((options & UTF8PROC_STRIPMARK) &&
-      !(options & UTF8PROC_COMPOSE) && !(options & UTF8PROC_DECOMPOSE))
-    return UTF8PROC_ERROR_INVALIDOPTS;
   {
     utf8proc_int32_t uc;
     utf8proc_ssize_t rpos = 0;
     utf8proc_ssize_t decomp_result;
     utf8proc_int32_t boundclass = UTF8PROC_BOUNDCLASS_START;
+    utf8proc_ssize_t run_0345 = -1; /* start of the run holding an unfolded U+0345 */
     while (1) {
       if (options & UTF8PROC_NULLTERM) {
         utf8proc_ssize_t nread = utf8proc_iterate(str + rpos, -1, &uc);
@@ -580,7 +642,47 @@ UTF8PROC_DLLEXPORT utf8proc_ssize_t utf8proc_decompose_custom(
       if (decomp_result > (utf8proc_ssize_t)(SSIZE_MAX/sizeof(utf8proc_int32_t)/2) - wpos)
         return UTF8PROC_ERROR_OVERFLOW;
       wpos += decomp_result;
+      /* U+0345 and the 63 letters that decompose to it are all in
+         U+1F80..U+1FFC, which test/misc.c checks, so everything else can
+         stay out of track_0345 */
+      if (unfold_0345 && buffer && bufsize >= wpos &&
+          (run_0345 >= 0 || uc == 0x0345 || (uc >= 0x1F80 && uc <= 0x1FFC)))
+        run_0345 = track_0345(buffer, wpos, decomp_result, run_0345, uc);
     }
+    if (run_0345 >= 0 && bufsize >= wpos)
+      fold_0345_run(buffer + run_0345, wpos - run_0345);
+  }
+  return wpos;
+}
+
+UTF8PROC_DLLEXPORT utf8proc_ssize_t utf8proc_decompose(
+  const utf8proc_uint8_t *str, utf8proc_ssize_t strlen,
+  utf8proc_int32_t *buffer, utf8proc_ssize_t bufsize, unsigned int options
+) {
+    return utf8proc_decompose_custom(str, strlen, buffer, bufsize, options, NULL, NULL);
+}
+
+UTF8PROC_DLLEXPORT utf8proc_ssize_t utf8proc_decompose_custom(
+  const utf8proc_uint8_t *str, utf8proc_ssize_t strlen,
+  utf8proc_int32_t *buffer, utf8proc_ssize_t bufsize, unsigned int options,
+  utf8proc_custom_func custom_func, void *custom_data
+) {
+  /* strlen will be ignored, if UTF8PROC_NULLTERM is set in options */
+  utf8proc_ssize_t wpos = 0;
+  if ((options & UTF8PROC_COMPOSE) && (options & UTF8PROC_DECOMPOSE))
+    return UTF8PROC_ERROR_INVALIDOPTS;
+  if ((options & UTF8PROC_STRIPMARK) &&
+      !(options & UTF8PROC_COMPOSE) && !(options & UTF8PROC_DECOMPOSE))
+    return UTF8PROC_ERROR_INVALIDOPTS;
+  {
+    /* see is_ypogegrammeni; the UTF8PROC_CHARBOUND sentinels would keep the
+       U+0345 from being reordered, so that case is left as it was */
+    utf8proc_bool unfold_0345 = (options & UTF8PROC_CASEFOLD) &&
+      (options & (UTF8PROC_COMPOSE|UTF8PROC_DECOMPOSE)) && !(options & UTF8PROC_CHARBOUND);
+    wpos = unfold_0345
+      ? decompose_loop(str, strlen, buffer, bufsize, options, custom_func, custom_data, 1)
+      : decompose_loop(str, strlen, buffer, bufsize, options, custom_func, custom_data, 0);
+    if (wpos < 0) return wpos;
   }
   if ((options & (UTF8PROC_COMPOSE|UTF8PROC_DECOMPOSE)) && bufsize >= wpos) {
     utf8proc_ssize_t pos = 0;
