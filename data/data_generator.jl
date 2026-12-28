@@ -184,6 +184,20 @@ char_props = read_unicode_data("UnicodeData.txt")
 char_hash = Dict(c.code=>c for c in char_props)
 
 #-------------------------------------------------------------------------------
+# Unassigned codepoints (category Cn) are not listed in UnicodeData.txt, but
+# the other files give some of them properties that differ from the defaults,
+# e.g. Default_Ignorable_Code_Point. These also need entries in the tables.
+unassigned_char_props = [
+    (code=code, name="", category=nothing, combining_class=0, bidi_class=nothing,
+     decomp_type=nothing, decomp_mapping=nothing, bidi_mirrored=false,
+     uppercase_mapping=nothing, lowercase_mapping=nothing, titlecase_mapping=nothing)
+    for code in UInt32(0):UInt32(0x10ffff)
+    if !haskey(char_hash, code) &&
+       (code in ignorable || get_grapheme_boundclass(code) != "OTHER" ||
+        get_indic_conjunct_break(code) != "NONE")
+]
+
+#-------------------------------------------------------------------------------
 # Read character widths from UAX #11: East Asian Width
 function read_east_asian_widths(filename)
     ea_widths = Dict{UInt32,Int}()
@@ -363,18 +377,19 @@ end
 # Many character properties are duplicates. Deduplicate them, constructing a
 # per-character array of indicies into the properties array
 sequences = UTF16Sequences()
-char_table_props = [char_table_properties!(sequences, cp) for cp in char_props]
+table_chars = Iterators.flatten((char_props, unassigned_char_props))
+char_table_props = [char_table_properties!(sequences, cp) for cp in table_chars]
 
 deduplicated_props = Origin(0)(Vector{eltype(char_table_props)}())
 char_property_indices = Origin(0)(zeros(Int, 0x00110000))
 let index_map = Dict{eltype(char_table_props),Int}()
-    for (char, table_props) in zip(char_props, char_table_props)
+    for (char, table_props) in zip(table_chars, char_table_props)
         entry_idx = get!(index_map, table_props) do
             idx = length(deduplicated_props)
             push!(deduplicated_props, table_props)
             idx
         end
-        # Add 1 because unassigned codes occupy slot at index 0
+        # Add 1 because unassigned codes with default properties occupy slot at index 0
         char_property_indices[char.code] = entry_idx + 1
     end
 end
