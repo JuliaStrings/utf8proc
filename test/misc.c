@@ -14,15 +14,45 @@ static void issue128(void) /* #128 */
 
 static void issue102(void) /* #102 */
 {
-    utf8proc_uint8_t input[] = {0x58, 0xe2, 0x81, 0xa5, 0x45, 0xcc, 0x80, 0xc2, 0xad, 0xe1, 0xb4, 0xac, 0x00}; /* "X\u2065E\u0300\u00ad\u1d2c" */
+    /* U+2065 is unassigned but default-ignorable, U+FFFF is unassigned (a noncharacter) and not ignorable */
+    utf8proc_uint8_t input[] = {0x58, 0xe2, 0x81, 0xa5, 0xef, 0xbf, 0xbf, 0x45, 0xcc, 0x80, 0xc2, 0xad, 0xe1, 0xb4, 0xac, 0x00}; /* "X\u2065\uffffE\u0300\u00ad\u1d2c" */
     utf8proc_uint8_t stripna[] = {0x78, 0xc3, 0xa8, 0x61, 0x00}; /* "x\u00e8a" */
-    utf8proc_uint8_t correct[] = {0x78, 0xe2, 0x81, 0xa5, 0xc3, 0xa8, 0x61, 0x00}; /* "x\u2065\u00e8a" */
+    utf8proc_uint8_t correct[] = {0x78, 0xef, 0xbf, 0xbf, 0xc3, 0xa8, 0x61, 0x00}; /* "x\uffff\u00e8a" */
     utf8proc_uint8_t *output;
 
     utf8proc_map(input, 0, &output, UTF8PROC_NULLTERM | UTF8PROC_STABLE |
         UTF8PROC_COMPOSE | UTF8PROC_COMPAT | UTF8PROC_CASEFOLD | UTF8PROC_IGNORE | UTF8PROC_STRIPNA);
     check_compare("NFKC_Casefold+stripna", input, stripna, output, 1);
     check_compare("NFKC_Casefold", input, correct, utf8proc_NFKC_Casefold(input), 1);
+}
+
+/* some unassigned codepoints have properties that differ from the defaults */
+static void unassigned_properties(void)
+{
+    utf8proc_int32_t c, dst[1];
+
+    /* all of U+E0000..U+E0FFF is Default_Ignorable_Code_Point, but most of it is unassigned */
+    for (c = 0xe0000; c <= 0xe0fff; ++c)
+        check(utf8proc_decompose_char(c, dst, 1, UTF8PROC_IGNORE, NULL) == 0, "U+%04X is not ignored", (unsigned) c);
+    check(utf8proc_decompose_char(0xe1000, dst, 1, UTF8PROC_IGNORE, NULL) == 1, "U+E1000 is ignored");
+
+    /* U+E0000 is still unassigned */
+    check(utf8proc_category(0xe0000) == UTF8PROC_CATEGORY_CN, "wrong category for U+E0000");
+    check(utf8proc_charwidth(0xe0000) == 1, "wrong width for U+E0000");
+    check(utf8proc_decompose_char(0xe0000, dst, 1, UTF8PROC_IGNORE | UTF8PROC_REJECTNA, NULL) == UTF8PROC_ERROR_NOTASSIGNED,
+          "U+E0000 is not rejected");
+
+    /* Grapheme_Cluster_Break=Control: GB4 requires a break before U+0301 */
+    check(utf8proc_grapheme_break(0xe0000, 0x0301), "missing grapheme break after U+E0000");
+
+    /* U+1FFFD is reserved as Extended_Pictographic: GB11 forbids a break after emoji + ZWJ */
+    {
+        utf8proc_int32_t state = 0;
+        check(!utf8proc_grapheme_break_stateful(0x1f468, 0x200d, &state) &&
+              !utf8proc_grapheme_break_stateful(0x200d, 0x1fffd, &state), "grapheme break before U+1FFFD");
+    }
+
+    printf("PASSED: properties of unassigned codepoints\n");
 }
 
 static void issue317(void) /* #317 */
@@ -93,6 +123,7 @@ int main(void)
     issue102();
     issue317();
     issue288();
+    unassigned_properties();
 #ifdef UNICODE_VERSION
     printf("Unicode version: Makefile has %s, has API %s\n", UNICODE_VERSION, utf8proc_unicode_version());
     check(!strcmp(UNICODE_VERSION, utf8proc_unicode_version()), "utf8proc_unicode_version mismatch");
