@@ -21,6 +21,10 @@ jobs:
     - name: Install dependencies (MacOS)
       if: runner.os == 'macOS'
       run: brew install julia
+    # ubuntu-26.04 images no longer include julia
+    - name: Install dependencies (Linux)
+      if: runner.os == 'Linux'
+      uses: julia-actions/setup-julia@v3
 
     - name: Check MANIFEST
       if: matrix.config.os == 'ubuntu-latest'
