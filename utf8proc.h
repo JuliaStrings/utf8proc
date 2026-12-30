@@ -581,6 +581,10 @@ UTF8PROC_DLLEXPORT utf8proc_ssize_t utf8proc_decompose(
  * that is called on each codepoint in `str` before any other transformations
  * (along with a `custom_data` pointer that is passed through to `custom_func`).
  * The `custom_func` argument is ignored if it is `NULL`.  See also utf8proc_map_custom().
+ *
+ * @note A call to determine the required buffer size can still invoke `custom_func`.
+ * If you call this function again to fill the buffer, make sure the callback
+ * returns the same replacements on both calls.
  */
 UTF8PROC_DLLEXPORT utf8proc_ssize_t utf8proc_decompose_custom(
   const utf8proc_uint8_t *str, utf8proc_ssize_t strlen,
